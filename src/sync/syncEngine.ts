@@ -58,6 +58,9 @@ export class SyncEngine {
 		);
 		this.obsidianAdapter = new ObsidianAdapter(wrapper, {
 			syncTag: calendar.obsidianTag,
+			frontmatterKey: settings.frontmatterKey,
+			headingDateField: settings.headingDateField,
+			syncCompletedTasks: settings.syncCompletedTasks,
 			newTasksDestination: settings.newTasksDestination,
 			newTasksSection: settings.newTasksSection,
 			includeObsidianLink: settings.includeObsidianLink,

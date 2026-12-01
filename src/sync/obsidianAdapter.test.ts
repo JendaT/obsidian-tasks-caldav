@@ -562,4 +562,106 @@ describe('ObsidianAdapter', () => {
       expect(written).toContain('renamed on server');
     });
   });
+
+  describe('frontmatter-selected notes and heading dates', () => {
+    const settings: ObsidianSyncSettings = {
+      syncTag: 'bc',
+      newTasksDestination: 'todo.md',
+      frontmatterKey: 'caldav',
+      headingDateField: 'scheduled',
+    };
+
+    function adapterWith(inputs: TaskWithBody[], overrides: Record<string, unknown> = {}) {
+      const updateTaskInVault = jest.fn().mockResolvedValue(undefined);
+      const wrapper = {
+        ...dummyWrapper,
+        getAllTasksWithBody: jest.fn().mockResolvedValue(inputs),
+        updateTaskInVault,
+        ...overrides,
+      } as unknown as ObsidianTasksWrapper;
+      return { adapter: new ObsidianAdapter(wrapper, settings), updateTaskInVault };
+    }
+
+    const untagged = (overrides: Partial<ObsidianTask> = {}): ObsidianTask => makeTask({
+      description: 'koupit kruhy', tags: [], id: '', originalMarkdown: '- [ ] koupit kruhy', ...overrides,
+    });
+
+    it('inherits the heading date as the scheduled date', async () => {
+      const { adapter } = adapterWith([{ task: untagged(), body: '', headingDate: '2026-10-23' }]);
+
+      const [task] = await adapter.fetchTasks();
+
+      expect(task.scheduledDate).toBe('2026-10-23');
+    });
+
+    it('keeps an explicit date over the heading date', async () => {
+      const { adapter } = adapterWith([{
+        task: untagged({ scheduledDate: '2026-12-05' }), body: '', headingDate: '2026-10-23',
+      }]);
+
+      const [task] = await adapter.fetchTasks();
+
+      expect(task.scheduledDate).toBe('2026-12-05');
+    });
+
+    it('writes back the ID without the heading date or the sync tag', async () => {
+      const { adapter, updateTaskInVault } = adapterWith([{ task: untagged(), body: '', headingDate: '2026-10-23' }]);
+
+      const tasks = await adapter.fetchTasks();
+      await adapter.writeBackIds(tasks);
+
+      const markdown = (updateTaskInVault.mock.calls[0] as [unknown, string])[1];
+      expect(markdown).toMatch(/^- \[ \] koupit kruhy 🆔 \S+$/);
+    });
+
+    it('writes a date changed on the server explicitly into the line', async () => {
+      const task = untagged({ id: 't-1', originalMarkdown: '- [ ] koupit kruhy 🆔 t-1' });
+      const { adapter, updateTaskInVault } = adapterWith([{ task, body: '', headingDate: '2026-10-23' }]);
+
+      const [fetched] = await adapter.fetchTasks();
+      await adapter.applyChanges([{ type: 'update', task: { ...fetched, scheduledDate: '2026-12-06' } }]);
+
+      const markdown = (updateTaskInVault.mock.calls[0] as [unknown, string])[1];
+      expect(markdown).toContain('⏳ 2026-12-06');
+      expect(markdown).not.toContain('#bc');
+    });
+
+    it('keeps the sync tag on lines that already carry it', async () => {
+      const task = makeTask({ tags: ['#bc'], id: '', originalMarkdown: '- [ ] tagged #bc' });
+      const { adapter, updateTaskInVault } = adapterWith([{ task, body: '' }]);
+
+      await adapter.writeBackIds(await adapter.fetchTasks());
+
+      expect((updateTaskInVault.mock.calls[0] as [unknown, string])[1]).toContain('#bc');
+    });
+
+    it('creates server tasks without the tag when the destination note opts in', async () => {
+      let written = '';
+      const { adapter } = adapterWith([], {
+        createTask: jest.fn().mockImplementation((markdown: string) => { written = markdown; return Promise.resolve(); }),
+        isFrontmatterSelected: jest.fn().mockReturnValue(true),
+      });
+      const created: CommonTask = {
+        uid: 'new-1', title: 'from phone', status: 'TODO', dueDate: null, startDate: null,
+        scheduledDate: null, completedDate: null, priority: 'none', tags: [], recurrenceRule: '', body: '',
+      };
+
+      await adapter.applyChanges([{ type: 'create', task: created }]);
+
+      expect(written).toBe('- [ ] from phone 🆔 new-1');
+    });
+
+    it('skips tasks done before they were ever synced, unless asked', async () => {
+      const doneNew = makeTask({ description: 'done new', isDone: true, tags: [], id: '' });
+      const doneSynced = makeTask({ description: 'done synced', isDone: true, tags: [], id: 's-1' });
+      const inputs = [doneNew, doneSynced].map(task => ({ task, body: '' }));
+      const wrapper = { ...dummyWrapper, getAllTasksWithBody: jest.fn().mockResolvedValue(inputs) } as unknown as ObsidianTasksWrapper;
+
+      const skipping = await new ObsidianAdapter(wrapper, { ...settings, syncCompletedTasks: false }).fetchTasks();
+      const keeping = await new ObsidianAdapter(wrapper, { ...settings, syncCompletedTasks: true }).fetchTasks();
+
+      expect(skipping.map(t => t.title)).toEqual(['done synced']);
+      expect(keeping).toHaveLength(2);
+    });
+  });
 });

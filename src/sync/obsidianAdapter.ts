@@ -14,8 +14,21 @@ export interface ApplyChangesResult {
 	completionRemappings: Array<{ oldTaskId: string; newTaskId: string }>;
 }
 
+export type HeadingDateField = 'scheduled' | 'due' | 'none';
+
+const HEADING_DATE_PROPERTY = {
+	scheduled: 'scheduledDate',
+	due: 'dueDate',
+} as const;
+
 export interface ObsidianSyncSettings {
 	syncTag?: string;
+	/** Frontmatter key that opts a whole note into sync (see frontmatterSelects). */
+	frontmatterKey?: string;
+	/** Which date a task inherits from the `D.M.` heading above it. */
+	headingDateField?: HeadingDateField;
+	/** Also push tasks that were already done before they were ever synced. */
+	syncCompletedTasks?: boolean;
 	newTasksDestination: string;
 	newTasksSection?: string;
 	includeObsidianLink?: boolean;
@@ -31,6 +44,11 @@ export class ObsidianAdapter {
 	// Every task ID in the vault (not just this calendar's), so generated IDs
 	// can never collide with a task another calendar or filter owns (#115).
 	private usedIds = new Set<string>();
+	// Heading dates are virtual: pushed to CalDAV, never written into the line.
+	private headingDates = new Map<string, string>();
+	// Tasks selected through note frontmatter whose line has no sync tag;
+	// writing them back must not add the tag.
+	private untaggedIds = new Set<string>();
 
 	constructor(
 		wrapper: ObsidianTasksWrapper,
@@ -63,9 +81,13 @@ export class ObsidianAdapter {
 				.map(({ task }) => this.wrapper.extractId(task))
 				.filter((id): id is string => id !== null),
 		);
-		const filtered = this.wrapper.filterByTag(allInputs, this.settings.syncTag);
+		const filtered = this.wrapper.filterByTag(
+			allInputs,
+			this.settings.syncTag,
+			this.settings.frontmatterKey,
+		);
 		const normalized = this.normalize(
-			filtered,
+			this.withoutUnsyncedCompleted(filtered),
 			(task) => this.wrapper.extractId(task),
 		);
 		// Strip both reserved identifiers so the diff layer only sees user-content
@@ -91,11 +113,17 @@ export class ObsidianAdapter {
 	): CommonTask[] {
 		const tasks: CommonTask[] = [];
 		this.tasksById = new Map();
+		this.headingDates = new Map();
+		this.untaggedIds = new Set();
 
-		for (const { task, body } of inputs) {
+		for (const { task, body, headingDate } of inputs) {
 			const taskId = extractId(task) ?? generateTaskId(this.usedIds);
 			this.tasksById.set(taskId, task);
-			const common = this.mapper.toCommonTask(task, taskId, body);
+			this.trackUntagged(task, taskId);
+			const common = this.inheritHeadingDate(
+				this.mapper.toCommonTask(task, taskId, body),
+				headingDate,
+			);
 
 			if (this.settings.includeObsidianLink && this.settings.getVaultName) {
 				common.obsidianUrl = this.buildObsidianUrl(
@@ -108,6 +136,57 @@ export class ObsidianAdapter {
 		}
 
 		return tasks;
+	}
+
+	/**
+	 * A task done before it was ever synced has nothing to tell the server.
+	 * Tasks that already carry an ID stay, so later completions still sync.
+	 */
+	private withoutUnsyncedCompleted(inputs: TaskWithBody[]): TaskWithBody[] {
+		if (this.settings.syncCompletedTasks ?? true) return inputs;
+		return inputs.filter(({ task }) => !task.isDone || this.wrapper.extractId(task) !== null);
+	}
+
+	private trackUntagged(task: ObsidianTask, taskId: string): void {
+		if (!this.settings.frontmatterKey || !this.settings.syncTag) return;
+		const tag = this.settings.syncTag.replace(/^#/, '').toLowerCase();
+		const tagged = (task.tags ?? []).some(t => t.replace(/^#/, '').toLowerCase() === tag);
+		if (!tagged) this.untaggedIds.add(taskId);
+	}
+
+	private inheritHeadingDate(task: CommonTask, headingDate: string | null | undefined): CommonTask {
+		const field = this.settings.headingDateField ?? 'none';
+		if (field === 'none' || !headingDate) return task;
+		const property = HEADING_DATE_PROPERTY[field];
+		if (task[property]) return task;
+		this.headingDates.set(task.uid, headingDate);
+		return { ...task, [property]: headingDate };
+	}
+
+	/** Drop an inherited heading date that still matches, so it stays virtual. */
+	private withoutHeadingDate(task: CommonTask): CommonTask {
+		const field = this.settings.headingDateField ?? 'none';
+		const inherited = this.headingDates.get(task.uid);
+		if (field === 'none' || !inherited) return task;
+		const property = HEADING_DATE_PROPERTY[field];
+		return task[property] === inherited ? { ...task, [property]: null } : task;
+	}
+
+	private toVaultMarkdown(
+		task: CommonTask,
+		format: 'emoji' | 'dataview',
+		globalFilter: string,
+	): string {
+		const syncTag = this.untaggedIds.has(task.uid) ? undefined : this.settings.syncTag;
+		return this.mapper.toMarkdown(this.withoutHeadingDate(task), syncTag, format, globalFilter);
+	}
+
+	private syncTagForDestination(): string | undefined {
+		const { frontmatterKey, syncTag, newTasksDestination } = this.settings;
+		if (!frontmatterKey) return syncTag;
+		return this.wrapper.isFrontmatterSelected(newTasksDestination, frontmatterKey, syncTag)
+			? undefined
+			: syncTag;
 	}
 
 	private buildObsidianUrl(vaultName: string, filePath: string): string {
@@ -137,7 +216,7 @@ export class ObsidianAdapter {
 						// minted and mapped at discovery by the sync engine.
 						const markdown = this.mapper.toMarkdown(
 							change.task,
-							this.settings.syncTag,
+							this.syncTagForDestination(),
 							format,
 							globalFilter,
 						);
@@ -159,9 +238,8 @@ export class ObsidianAdapter {
 						// startDate (🛫) is local-only and never syncs; carry the
 						// vault's value so a CalDAV rewrite doesn't erase it.
 						const localStart = this.mapper.toCommonTask(existingTask, change.task.uid).startDate;
-						const markdown = this.mapper.toMarkdown(
+						const markdown = this.toVaultMarkdown(
 							{ ...change.task, startDate: localStart },
-							this.settings.syncTag,
 							format,
 							globalFilter,
 						);
@@ -188,7 +266,7 @@ export class ObsidianAdapter {
 							existingTask.taskLocation.path,
 						);
 
-						await this.wrapper.updateTaskInVault(existingTask, result);
+						await this.wrapper.updateTaskInVault(existingTask, result, { keepNotes: true });
 
 						// If toggle produced two lines, second is new recurring occurrence
 						const lines = result.split('\n');
@@ -240,12 +318,7 @@ export class ObsidianAdapter {
 			if (this.wrapper.extractId(original)) continue;
 
 			try {
-				const markdown = this.mapper.toMarkdown(
-					task,
-					this.settings.syncTag,
-					format,
-					globalFilter,
-				);
+				const markdown = this.toVaultMarkdown(task, format, globalFilter);
 				await this.wrapper.updateTaskInVault(original, markdown);
 			} catch (error) {
 				console.error(

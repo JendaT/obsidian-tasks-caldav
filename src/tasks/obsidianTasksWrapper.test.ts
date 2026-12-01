@@ -952,6 +952,98 @@ More content`;
         });
     });
 
+    describe('nested tasks, frontmatter and heading dates', () => {
+        const file = new MockTFile('todo.md');
+        const appWithCache = mockApp as unknown as { metadataCache?: unknown };
+
+        beforeEach(() => {
+            jest.clearAllMocks();
+            mockApp.vault.getAbstractFileByPath.mockReturnValue(file);
+            mockApp.vault.modify.mockResolvedValue(undefined);
+        });
+
+        afterEach(() => {
+            delete appWithCache.metadataCache;
+        });
+
+        const written = (): string => (mockApp.vault.modify.mock.calls[0] as [unknown, string])[1];
+
+        it('keeps a nested task at its depth and leaves sibling subtasks alone', async () => {
+            mockApp.vault.read.mockResolvedValue([
+                '- [ ] Parent',
+                '\t- [ ] Child',
+                '\t\t- [ ] Grandchild',
+                '\t- [ ] Second child',
+            ].join('\n'));
+            const task = createMockTask({ originalMarkdown: '\t- [ ] Child' });
+
+            await wrapper.updateTaskInVault(task, '- [ ] Child 🆔 abc');
+
+            expect(written().split('\n')).toEqual([
+                '- [ ] Parent',
+                '\t- [ ] Child 🆔 abc',
+                '\t\t- [ ] Grandchild',
+                '\t- [ ] Second child',
+            ]);
+        });
+
+        it('rewrites only the plain notes of a parent, never its subtasks', async () => {
+            mockApp.vault.read.mockResolvedValue([
+                '- [ ] Parent',
+                '\t- note',
+                '\t- [ ] Child',
+            ].join('\n'));
+            const task = createMockTask({ originalMarkdown: '- [ ] Parent' });
+
+            await wrapper.updateTaskInVault(task, '- [ ] Parent 🆔 abc\n    - note');
+
+            expect(written().split('\n')).toEqual([
+                '- [ ] Parent 🆔 abc',
+                '\t- note',
+                '\t- [ ] Child',
+            ]);
+        });
+
+        it('keeps existing notes when asked to', async () => {
+            mockApp.vault.read.mockResolvedValue('- [ ] Task\n    - keep me\n- [ ] Next');
+            const task = createMockTask({ originalMarkdown: '- [ ] Task' });
+
+            await wrapper.updateTaskInVault(task, '- [x] Task ✅ 2026-12-01', { keepNotes: true });
+
+            expect(written().split('\n')).toEqual(['- [x] Task ✅ 2026-12-01', '    - keep me', '- [ ] Next']);
+        });
+
+        it('pairs tasks with their heading date and note frontmatter', async () => {
+            const mockPlugin = { getTasks: jest.fn() };
+            (mockApp.plugins.plugins as Record<string, unknown>)['obsidian-tasks-plugin'] = mockPlugin;
+            wrapper.initialize();
+            const task = createMockTask({ originalMarkdown: '- [ ] Buy rings', taskLocation: { path: 'todo.md' } });
+            mockPlugin.getTasks.mockReturnValue([task]);
+            mockApp.vault.read.mockResolvedValue('---\ncaldav: true\n---\n3.1.2026\n- [ ] Buy rings');
+            appWithCache.metadataCache = { getFileCache: () => ({ frontmatter: { caldav: true } }) };
+
+            const [result] = await wrapper.getAllTasksWithBody();
+
+            expect(result.headingDate).toBe('2026-01-03');
+            expect(result.frontmatter).toEqual({ caldav: true });
+        });
+
+        it('selects untagged tasks from notes whose frontmatter opts in', () => {
+            const inNote = { task: createMockTask({ tags: [] }), body: '', frontmatter: { caldav: true } };
+            const elsewhere = { task: createMockTask({ tags: [] }), body: '' };
+            const tagged = { task: createMockTask({ tags: ['#bc'] }), body: '' };
+
+            expect(wrapper.filterByTag([inNote, elsewhere, tagged], 'bc', 'caldav')).toEqual([inNote, tagged]);
+            expect(wrapper.filterByTag([inNote, elsewhere, tagged], 'bc')).toEqual([tagged]);
+        });
+
+        it('reports whether a destination note opts in', () => {
+            appWithCache.metadataCache = { getFileCache: () => ({ frontmatter: { caldav: 'bc' } }) };
+
+            expect(wrapper.isFrontmatterSelected('todo.md', 'caldav', 'bc')).toBe(true);
+            expect(wrapper.isFrontmatterSelected('todo.md', 'caldav', 'work')).toBe(false);
+            expect(wrapper.isFrontmatterSelected('todo.md', undefined, 'bc')).toBe(false);
+        });
+    });
+
 });
-
-

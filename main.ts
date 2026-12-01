@@ -408,6 +408,41 @@ class CalDAVSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
+			.setName('Frontmatter key')
+			.setDesc('Sync every task in notes that have this frontmatter property, without tagging each line. Set the property to true for all calendars, or to the Obsidian tag of one calendar to pick it. The calendar still needs an Obsidian tag. Leave empty to turn off.')
+			.addText(text => text
+				// eslint-disable-next-line obsidianmd/ui/sentence-case -- a frontmatter key, case-sensitive
+				.setPlaceholder('caldav')
+				.setValue(this.plugin.settings.frontmatterKey ?? '')
+				.onChange(async (value) => {
+					this.plugin.settings.frontmatterKey = value.trim() || undefined;
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
+			.setName('Date from headings')
+			.setDesc('Give tasks without their own date the date of the nearest heading above them that starts with a day and month, such as 23.10. The date is sent to the calendar but never written into the task line.')
+			.addDropdown(dropdown => dropdown
+				.addOption('none', 'Off')
+				.addOption('scheduled', 'Scheduled date')
+				.addOption('due', 'Due date')
+				.setValue(this.plugin.settings.headingDateField ?? 'none')
+				.onChange(async (value) => {
+					this.plugin.settings.headingDateField = value as 'scheduled' | 'due' | 'none';
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
+			.setName('Sync completed tasks')
+			.setDesc('Also send tasks that were already done before their first sync. Tasks that have synced before always keep syncing, so completing them still reaches the calendar.')
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.syncCompletedTasks)
+				.onChange(async (value) => {
+					this.plugin.settings.syncCompletedTasks = value;
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
 			.setName('Include Obsidian link in synced tasks')
 			.setDesc('Embed a deep link to each synced task so you can open it in Obsidian from your calendar client. The link refreshes only when the task itself changes, so moving the source file will not update already-synced tasks. Existing link lines inside task bodies are stripped on sync-back.')
 			.addToggle(toggle => toggle

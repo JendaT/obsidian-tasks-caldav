@@ -37,6 +37,14 @@ export interface CalDAVSettings {
   includeObsidianLink: boolean;
   showAutoSyncNotifications: boolean;
   /**
+   * Frontmatter key that opts every task in a note into sync, e.g.
+   * `caldav: true` (all calendars) or `caldav: work` (calendars tagged #work).
+   * Empty ⇒ off.
+   */
+  frontmatterKey?: string;
+  /** Date a task inherits from the `D.M.` heading above it. Absent ⇒ 'none'. */
+  headingDateField?: 'scheduled' | 'due' | 'none';
+  /**
    * Keep passwords inside data.json instead of Obsidian's secret storage.
    * Absent ⇒ false. Plain text is also the fallback when the running Obsidian
    * has no secret storage (added in 1.11.4).

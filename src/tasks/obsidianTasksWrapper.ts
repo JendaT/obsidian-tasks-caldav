@@ -1,4 +1,12 @@
 import { App, TFile } from 'obsidian';
+import {
+    findHeadingDate,
+    frontmatterSelects,
+    leadingIndent,
+    noteIndent,
+    noteLineRange,
+    noteLineTexts,
+} from './noteStructure';
 
 /**
  * Represents a task from obsidian-tasks plugin
@@ -39,6 +47,15 @@ export interface ObsidianTask {
 export interface TaskWithBody {
     task: ObsidianTask;
     body: string;
+    /** Date of the nearest `D.M.` heading above the task, 'YYYY-MM-DD'. */
+    headingDate?: string | null;
+    /** Frontmatter of the note containing the task. */
+    frontmatter?: Record<string, unknown>;
+}
+
+export interface UpdateTaskOptions {
+    /** Keep the task's existing note lines instead of replacing them. */
+    keepNotes?: boolean;
 }
 
 /**
@@ -184,7 +201,11 @@ export class ObsidianTasksWrapper {
     /**
      * Update a task's content in the vault
      */
-    async updateTaskInVault(task: ObsidianTask, newContent: string): Promise<void> {
+    async updateTaskInVault(
+        task: ObsidianTask,
+        newContent: string,
+        options: UpdateTaskOptions = {},
+    ): Promise<void> {
         const filePath = task.taskLocation.path;
 
         // Get the file
@@ -205,22 +226,51 @@ export class ObsidianTasksWrapper {
             throw new Error(`Could not find task in file: ${originalMarkdown}`);
         }
 
-        // Count indented note lines below the task
-        let noteLineCount = 0;
-        for (let i = taskIndex + 1; i < lines.length; i++) {
-            if (/^(?:\s{2,}|\t)- /.test(lines[i])) {
-                noteLineCount++;
-            } else {
-                break;
-            }
-        }
-
-        // Replace the task line + any note lines with new content
-        const newLines = newContent.split('\n');
-        lines.splice(taskIndex, 1 + noteLineCount, ...newLines);
+        const notes = noteLineRange(lines, taskIndex);
+        const replaced = options.keepNotes ? 1 : 1 + notes.end - notes.start;
+        const newLines = this.indentLikeOriginal(newContent, lines, taskIndex, notes);
+        lines.splice(taskIndex, replaced, ...newLines);
 
         // Write back to file
         await this.app.vault.modify(file, lines.join('\n'));
+    }
+
+    /**
+     * Re-indent serialized task markdown (written flush-left) so a nested task
+     * stays at its original depth and its note lines stay under it.
+     */
+    private indentLikeOriginal(
+        newContent: string,
+        lines: string[],
+        taskIndex: number,
+        notes: { start: number; end: number },
+    ): string[] {
+        const [taskLine, ...noteLines] = newContent.split('\n');
+        const taskIndent = leadingIndent(lines[taskIndex]);
+        const indentedTask = leadingIndent(taskLine) ? taskLine : taskIndent + taskLine;
+        const childIndent = noteIndent(lines, taskIndex, notes);
+        return [
+            indentedTask,
+            ...noteLines.map(line => childIndent + line.trimStart()),
+        ];
+    }
+
+    /**
+     * Whether the note at `path` opts into sync for `syncTag` via frontmatter.
+     */
+    isFrontmatterSelected(path: string, frontmatterKey: string | undefined, syncTag: string | undefined): boolean {
+        if (!frontmatterKey) return false;
+        const frontmatter = this.readFrontmatter(path);
+        return frontmatterSelects(frontmatter?.[frontmatterKey], syncTag);
+    }
+
+    private readFrontmatter(path: string): Record<string, unknown> | undefined {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (!file || !(file instanceof TFile)) return undefined;
+        const appWithCache = this.app as App & {
+            metadataCache?: { getFileCache(file: TFile): { frontmatter?: Record<string, unknown> } | null };
+        };
+        return appWithCache.metadataCache?.getFileCache(file)?.frontmatter;
     }
 
     /**
@@ -365,18 +415,21 @@ export class ObsidianTasksWrapper {
                 }
                 const content = await this.app.vault.read(file);
                 const lines = content.split('\n');
+                const frontmatter = this.readFrontmatter(filePath);
+                const today = new Date();
 
                 for (const task of fileTasks) {
                     const lineIndex = lines.findIndex(
                         line => line.trim() === task.originalMarkdown.trim()
                     );
                     if (lineIndex === -1) {
-                        result.push({ task, body: '' });
+                        result.push({ task, body: '', frontmatter });
                         continue;
                     }
 
                     const body = this.extractBodyFromFile(content, lineIndex);
-                    result.push({ task, body });
+                    const headingDate = findHeadingDate(lines, lineIndex, today);
+                    result.push({ task, body, headingDate, frontmatter });
                 }
             } catch (error) {
                 console.error(`[ObsidianTasksWrapper] Failed to read file for body: ${filePath}`, error);
@@ -391,37 +444,37 @@ export class ObsidianTasksWrapper {
 
     /**
      * Filter task inputs by sync tag.
-     * Keeps only tasks whose tags include the given sync tag (case-insensitive).
+     * Keeps tasks whose tags include the given sync tag (case-insensitive),
+     * plus — when `frontmatterKey` is set — every task in a note whose
+     * frontmatter opts into this calendar (see {@link frontmatterSelects}).
      * Returns all inputs when syncTag is empty or undefined.
      */
-    filterByTag(inputs: TaskWithBody[], syncTag?: string): TaskWithBody[] {
+    filterByTag(inputs: TaskWithBody[], syncTag?: string, frontmatterKey?: string): TaskWithBody[] {
         if (!syncTag || syncTag.trim() === '') return inputs;
 
+        return inputs.filter(input =>
+            this.hasSyncTag(input.task, syncTag) ||
+            (!!frontmatterKey && frontmatterSelects(input.frontmatter?.[frontmatterKey], syncTag))
+        );
+    }
+
+    hasSyncTag(task: ObsidianTask, syncTag: string | undefined): boolean {
+        if (!syncTag || !task.tags) return false;
         const tagLower = syncTag.toLowerCase().replace(/^#/, '');
-        return inputs.filter(({ task }) => {
-            if (!task.tags || task.tags.length === 0) return false;
-            return task.tags.some((tag: string) =>
-                tag.toLowerCase().replace(/^#/, '') === tagLower
-            );
-        });
+        return task.tags.some((tag: string) =>
+            tag.toLowerCase().replace(/^#/, '') === tagLower
+        );
     }
 
     /**
      * Extract indented bullet body from file content below a task line.
-     * Body lines match /^(?:\s{2,}|\t)- (.*)$/ immediately after the task.
+     * Body lines are the plain bullets indented under the task, up to the first
+     * nested checkbox (a nested task is not part of its parent's body).
      * Returns joined lines with \n, or '' if no body found.
      */
     extractBodyFromFile(fileContent: string, taskLineIndex: number): string {
         const lines = fileContent.split('\n');
-        const noteLines: string[] = [];
-
-        for (let i = taskLineIndex + 1; i < lines.length; i++) {
-            const match = lines[i].match(/^(?:\s{2,}|\t)- (.*)$/);
-            if (!match) break;
-            noteLines.push(match[1]);
-        }
-
-        return noteLines.join('\n');
+        return noteLineTexts(lines, noteLineRange(lines, taskLineIndex)).join('\n');
     }
 
     /**
