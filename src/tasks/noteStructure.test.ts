@@ -1,6 +1,9 @@
 import {
 	findHeadingDate,
 	frontmatterSelects,
+	isNestedTask,
+	isSubtaskLine,
+	subtaskLines,
 	noteIndent,
 	noteLineRange,
 	noteLineTexts,
@@ -110,5 +113,36 @@ describe('frontmatterSelects', () => {
 	it('absent or false selects nothing', () => {
 		expect(frontmatterSelects(undefined, 'work')).toBe(false);
 		expect(frontmatterSelects(false, 'work')).toBe(false);
+	});
+});
+
+describe('subtasks', () => {
+	const lines = [
+		'3.11.',
+		'- [ ] trochu se pověnovat financím',
+		'\t- [ ] nahrát ČSOB dokumentaci 🆔 20261201-ab12',
+		'\t\t- [ ] zjistit nesjednaný produkt',
+		'\t- [x] daňové přiznání ✅ 2026-11-20',
+		'- [ ] next top-level',
+		'- topic',
+		'\t- [ ] task under a plain bullet',
+	];
+
+	it('marks checkboxes under a checkbox as nested', () => {
+		expect([1, 2, 3, 4, 5, 7].map(i => isNestedTask(lines, i))).toEqual([false, true, true, true, false, false]);
+	});
+
+	it('renders nested checkboxes as description lines without Obsidian-only fields', () => {
+		expect(subtaskLines(lines, 1)).toEqual([
+			'☐ nahrát ČSOB dokumentaci',
+			'  ☐ zjistit nesjednaný produkt',
+			'☑ daňové přiznání',
+		]);
+		expect(subtaskLines(lines, 5)).toEqual([]);
+	});
+
+	it('recognises subtask lines in a description', () => {
+		expect(isSubtaskLine('  ☑ done')).toBe(true);
+		expect(isSubtaskLine('a note')).toBe(false);
 	});
 });

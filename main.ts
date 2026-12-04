@@ -1,4 +1,4 @@
-import { App, Editor, Notice, Platform, Plugin, PluginSettingTab, Setting } from 'obsidian';
+import { App, Editor, editorLivePreviewField, Notice, Platform, Plugin, PluginSettingTab, Setting } from 'obsidian';
 import { CalDAVSettings, CalendarMapping, SyncDirection } from './src/types';
 import { describeIncompleteCalendar } from './src/utils/calendarConfig';
 import { calendarLabel } from './src/utils/calendarLabel';
@@ -13,6 +13,7 @@ import { SyncResultModal } from './src/ui/syncResultModal';
 import { BrowseCalendarsModal } from './src/ui/browseCalendarsModal';
 import { AutoSyncScheduler } from './src/sync/autoSync';
 import { runMigrations } from './src/migrations/migrationRunner';
+import { chipIdsInElement, idChipExtension } from './src/ui/idChip';
 
 export default class CalDAVSyncPlugin extends Plugin {
 	settings!: CalDAVSettings;
@@ -22,9 +23,21 @@ export default class CalDAVSyncPlugin extends Plugin {
 	private syncGate = new SyncGate();
 	private statusBar!: HTMLElement;
 
+	private registerIdChips(): void {
+		const enabled = () => this.settings?.idChips !== false;
+		this.registerEditorExtension(idChipExtension({
+			enabled,
+			livePreview: state => state.field(editorLivePreviewField, false) ?? false,
+		}));
+		this.registerMarkdownPostProcessor(el => {
+			if (enabled()) chipIdsInElement(el);
+		});
+	}
+
 	async onload() {
 		this.statusBar = this.addStatusBarItem();
 		await this.safeLoad();
+		this.registerIdChips();
 
 		this.addCommand({
 			id: 'validate-task-ids',
@@ -430,6 +443,17 @@ class CalDAVSettingTab extends PluginSettingTab {
 				.onChange(async (value) => {
 					this.plugin.settings.headingDateField = value as 'scheduled' | 'due' | 'none';
 					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
+			.setName('Show task ids as chips')
+			.setDesc('Shows each sync ID as a small chip while editing and reading. The ID stays in the file and shows again while the cursor is on it.')
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.idChips !== false)
+				.onChange(async (value) => {
+					this.plugin.settings.idChips = value;
+					await this.plugin.saveSettings();
+					this.app.workspace.updateOptions();
 				}));
 
 		new Setting(containerEl)

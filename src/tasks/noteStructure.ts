@@ -124,3 +124,55 @@ export function frontmatterSelects(value: unknown, syncTag: string | undefined):
 function bareTag(tag: string): string {
 	return tag.trim().replace(/^#/, '').toLowerCase();
 }
+
+const CHECKBOX_PARTS = /^(\s*)[-*+] \[(.)\]\s*(.*)$/;
+const TASK_FIELD_NOISE = /\s*(?:🆔️?\s*\S+|✅️?\s*\d{4}-\d{2}-\d{2})/gu;
+
+function isBlank(line: string): boolean {
+	return line.trim() === '';
+}
+
+/**
+ * Whether the checkbox at `taskIndex` is a subtask: indented under another
+ * checkbox. A checkbox under a plain bullet or a heading stands on its own.
+ */
+export function isNestedTask(lines: string[], taskIndex: number): boolean {
+	const width = indentWidth(leadingIndent(lines[taskIndex] ?? ''));
+	if (width === 0) return false;
+	for (let i = taskIndex - 1; i >= 0; i--) {
+		if (isBlank(lines[i])) continue;
+		if (!LIST_LINE.test(lines[i])) return false;
+		if (indentWidth(leadingIndent(lines[i])) < width) return isCheckboxLine(lines[i]);
+	}
+	return false;
+}
+
+/**
+ * The checkboxes nested under the task at `taskIndex`, as description lines:
+ * `☐ text` / `☑ text`, two spaces per extra level. Task fields that only
+ * matter in Obsidian (🆔, ✅ date) are left out.
+ */
+export function subtaskLines(lines: string[], taskIndex: number): string[] {
+	const width = indentWidth(leadingIndent(lines[taskIndex] ?? ''));
+	const result: string[] = [];
+	const depths: number[] = [];
+	for (let i = taskIndex + 1; i < lines.length; i++) {
+		const line = lines[i];
+		if (isBlank(line)) continue;
+		const lineWidth = indentWidth(leadingIndent(line));
+		if (lineWidth <= width || !LIST_LINE.test(line)) break;
+		const parts = CHECKBOX_PARTS.exec(line);
+		if (!parts) continue;
+		while (depths.length && depths[depths.length - 1] >= lineWidth) depths.pop();
+		depths.push(lineWidth);
+		const mark = parts[2] === ' ' ? '☐' : '☑';
+		const text = parts[3].replace(TASK_FIELD_NOISE, '').trim();
+		result.push(`${'  '.repeat(depths.length - 1)}${mark} ${text}`);
+	}
+	return result;
+}
+
+/** Description lines that came from subtasks, which never travel back into the note. */
+export function isSubtaskLine(line: string): boolean {
+	return /^\s*[☐☑] /.test(line);
+}

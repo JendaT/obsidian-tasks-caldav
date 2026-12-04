@@ -7,11 +7,19 @@ import {
 import { ObsidianMapper } from "../tasks/obsidianMapper";
 import { generateTaskId } from "../utils/taskIdGenerator";
 import { stripTagIdentifier } from "../utils/tagIdentifier";
+import { isSubtaskLine } from "../tasks/noteStructure";
 
 export type { TaskWithBody } from "../tasks/obsidianTasksWrapper";
 
 export interface ApplyChangesResult {
 	completionRemappings: Array<{ oldTaskId: string; newTaskId: string }>;
+}
+
+/** Subtask lines in a description mirror the note; the note keeps its own. */
+function withoutSubtaskLines(task: CommonTask): CommonTask {
+	if (!task.body) return task;
+	const body = task.body.split('\n').filter(line => !isSubtaskLine(line)).join('\n');
+	return body === task.body ? task : { ...task, body };
 }
 
 export type HeadingDateField = 'scheduled' | 'due' | 'none';
@@ -87,7 +95,7 @@ export class ObsidianAdapter {
 			this.settings.frontmatterKey,
 		);
 		const normalized = this.normalize(
-			this.withoutUnsyncedCompleted(filtered),
+			this.withoutSubtasks(this.withoutUnsyncedCompleted(filtered)),
 			(task) => this.wrapper.extractId(task),
 		);
 		// Strip both reserved identifiers so the diff layer only sees user-content
@@ -147,6 +155,11 @@ export class ObsidianAdapter {
 		return inputs.filter(({ task }) => !task.isDone || this.wrapper.extractId(task) !== null);
 	}
 
+	/** Subtasks travel in their parent's description, not as tasks of their own. */
+	private withoutSubtasks(inputs: TaskWithBody[]): TaskWithBody[] {
+		return inputs.filter(({ nested }) => !nested);
+	}
+
 	private trackUntagged(task: ObsidianTask, taskId: string): void {
 		if (!this.settings.frontmatterKey || !this.settings.syncTag) return;
 		const tag = this.settings.syncTag.replace(/^#/, '').toLowerCase();
@@ -178,7 +191,8 @@ export class ObsidianAdapter {
 		globalFilter: string,
 	): string {
 		const syncTag = this.untaggedIds.has(task.uid) ? undefined : this.settings.syncTag;
-		return this.mapper.toMarkdown(this.withoutHeadingDate(task), syncTag, format, globalFilter);
+		const local = withoutSubtaskLines(this.withoutHeadingDate(task));
+		return this.mapper.toMarkdown(local, syncTag, format, globalFilter);
 	}
 
 	private syncTagForDestination(): string | undefined {

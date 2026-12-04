@@ -663,5 +663,30 @@ describe('ObsidianAdapter', () => {
       expect(skipping.map(t => t.title)).toEqual(['done synced']);
       expect(keeping).toHaveLength(2);
     });
+
+    it('sends subtasks in the parent description and not as tasks of their own', async () => {
+      const parent = untagged({ description: 'parent', originalMarkdown: '- [ ] parent' });
+      const child = untagged({ description: 'child', originalMarkdown: '\t- [ ] child' });
+      const { adapter } = adapterWith([
+        { task: parent, body: 'a note\n☐ child' },
+        { task: child, body: '', nested: true },
+      ]);
+
+      const tasks = await adapter.fetchTasks();
+
+      expect(tasks.map(t => t.title)).toEqual(['parent']);
+      expect(tasks[0].body).toBe('a note\n☐ child');
+    });
+
+    it('never writes subtask lines back into the note', async () => {
+      const parent = untagged({ description: 'parent', originalMarkdown: '- [ ] parent' });
+      const { adapter, updateTaskInVault } = adapterWith([{ task: parent, body: 'a note\n☐ child' }]);
+
+      await adapter.writeBackIds(await adapter.fetchTasks());
+
+      const markdown = (updateTaskInVault.mock.calls[0] as [unknown, string])[1];
+      expect(markdown).toContain('a note');
+      expect(markdown).not.toContain('☐');
+    });
   });
 });

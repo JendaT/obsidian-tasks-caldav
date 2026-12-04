@@ -44,6 +44,8 @@ export interface CalDAVSettings {
   frontmatterKey?: string;
   /** Date a task inherits from the `D.M.` heading above it. Absent ⇒ 'none'. */
   headingDateField?: 'scheduled' | 'due' | 'none';
+  /** Draw sync IDs as a small chip in Live Preview and Reading view. Absent ⇒ on. */
+  idChips?: boolean;
   /**
    * Keep passwords inside data.json instead of Obsidian's secret storage.
    * Absent ⇒ false. Plain text is also the fallback when the running Obsidian

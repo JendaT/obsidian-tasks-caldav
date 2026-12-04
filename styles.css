@@ -259,3 +259,18 @@
   background: var(--interactive-accent);
   border-radius: 3px;
 }
+
+/* Sync ID chip (src/ui/idChip.ts) */
+
+.caldav-id-chip {
+  display: inline-block;
+  margin-left: 0.35em;
+  padding: 0 0.35em;
+  border-radius: var(--radius-s);
+  font-size: var(--font-smallest);
+  line-height: 1.4;
+  color: var(--text-faint);
+  background: var(--background-modifier-hover);
+  cursor: default;
+  vertical-align: baseline;
+}

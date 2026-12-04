@@ -2,10 +2,12 @@ import { App, TFile } from 'obsidian';
 import {
     findHeadingDate,
     frontmatterSelects,
+    isNestedTask,
     leadingIndent,
     noteIndent,
     noteLineRange,
     noteLineTexts,
+    subtaskLines,
 } from './noteStructure';
 
 /**
@@ -51,6 +53,8 @@ export interface TaskWithBody {
     headingDate?: string | null;
     /** Frontmatter of the note containing the task. */
     frontmatter?: Record<string, unknown>;
+    /** Indented under another checkbox: travels in its parent's body instead. */
+    nested?: boolean;
 }
 
 export interface UpdateTaskOptions {
@@ -429,7 +433,8 @@ export class ObsidianTasksWrapper {
 
                     const body = this.extractBodyFromFile(content, lineIndex);
                     const headingDate = findHeadingDate(lines, lineIndex, today);
-                    result.push({ task, body, headingDate, frontmatter });
+                    const nested = isNestedTask(lines, lineIndex);
+                    result.push({ task, body, headingDate, frontmatter, nested });
                 }
             } catch (error) {
                 console.error(`[ObsidianTasksWrapper] Failed to read file for body: ${filePath}`, error);
@@ -469,12 +474,15 @@ export class ObsidianTasksWrapper {
     /**
      * Extract indented bullet body from file content below a task line.
      * Body lines are the plain bullets indented under the task, up to the first
-     * nested checkbox (a nested task is not part of its parent's body).
+     * nested checkbox, followed by the nested checkboxes as `☐`/`☑` lines.
      * Returns joined lines with \n, or '' if no body found.
      */
     extractBodyFromFile(fileContent: string, taskLineIndex: number): string {
         const lines = fileContent.split('\n');
-        return noteLineTexts(lines, noteLineRange(lines, taskLineIndex)).join('\n');
+        return [
+            ...noteLineTexts(lines, noteLineRange(lines, taskLineIndex)),
+            ...subtaskLines(lines, taskLineIndex),
+        ].join('\n');
     }
 
     /**
